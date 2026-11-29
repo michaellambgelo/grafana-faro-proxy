@@ -297,6 +297,53 @@ describe('handleRequest (integration)', () => {
     expect(target).toContain(`/collect/${VALID_TOKEN}`);
   });
 
+  it('forwards only allowlisted headers upstream, never credentials', async () => {
+    fetchSpy.mockResolvedValueOnce(new Response('ok', { status: 200 }));
+    await handleRequest(
+      req('/faro-proxy?app=blog', {
+        method: 'POST',
+        headers: {
+          Origin: 'https://blog.michaellamb.dev',
+          'Content-Type': 'application/json',
+          'x-faro-session-id': 'sess-1',
+          'Idempotency-Key': 'idem-1',
+          Cookie: 'session=secret-cookie',
+          Authorization: 'Bearer secret-auth',
+          'Cf-Access-Jwt-Assertion': 'secret-jwt',
+          'X-Unlisted': 'nope',
+        },
+        body: '{"events":[]}',
+      }),
+      makeEnv()
+    );
+    const sent = fetchSpy.mock.calls[0][1].headers;
+    expect(sent.get('Origin')).toBe('https://blog.michaellamb.dev');
+    expect(sent.get('Content-Type')).toBe('application/json');
+    expect(sent.get('x-faro-session-id')).toBe('sess-1');
+    expect(sent.get('Idempotency-Key')).toBe('idem-1');
+    expect(sent.get('Host')).toBe('faro-collector-test.example.com');
+    expect(sent.get('Cookie')).toBeNull();
+    expect(sent.get('Authorization')).toBeNull();
+    expect(sent.get('Cf-Access-Jwt-Assertion')).toBeNull();
+    expect(sent.get('X-Unlisted')).toBeNull();
+  });
+
+  it('does not forward the server-to-server shared secret upstream', async () => {
+    fetchSpy.mockResolvedValueOnce(new Response('ok', { status: 200 }));
+    const res = await handleRequest(
+      req('/faro-proxy?app=blog', {
+        method: 'POST',
+        headers: { [SERVER_TOKEN_HEADER]: 'shared-secret', 'Content-Type': 'application/json' },
+        body: '{"events":[]}',
+      }),
+      makeEnv({ SERVER_SHARED_SECRET: 'shared-secret' })
+    );
+    expect(res.status).toBe(200);
+    const sent = fetchSpy.mock.calls[0][1].headers;
+    expect(sent.get(SERVER_TOKEN_HEADER)).toBeNull();
+    expect(sent.get('Content-Type')).toBe('application/json');
+  });
+
   it('returns 502 when upstream fetch throws', async () => {
     fetchSpy.mockRejectedValueOnce(new Error('connection reset'));
     const res = await handleRequest(
