@@ -37,6 +37,23 @@ const CORS_METHODS = 'GET, POST, PUT, DELETE, OPTIONS';
 // POST; without it in the preflight allowlist the browser blocks all telemetry.
 const CORS_ALLOW_HEADERS = 'Content-Type, Authorization, X-Requested-With, x-faro-session-id, Idempotency-Key';
 
+// Request headers passed through to the Grafana collector. Anything not listed
+// is dropped. Origin/Referer stay because the collector applies its own
+// per-app origin check; the rest is what the Faro transport and browser send.
+const UPSTREAM_HEADER_ALLOWLIST = [
+  'Accept',
+  'Accept-Encoding',
+  'Accept-Language',
+  'Content-Encoding',
+  'Content-Type',
+  'Idempotency-Key',
+  'Origin',
+  'Referer',
+  'User-Agent',
+  'x-api-key',
+  'x-faro-session-id',
+];
+
 const BOT_USER_AGENTS = [
   'bot', 'crawler', 'spider', 'scraper', 'facebookexternalhit',
   'twitterbot', 'linkedinbot', 'whatsapp', 'telegram', 'slackbot',
@@ -187,7 +204,14 @@ async function handleFaroProxy(request, env, corsHeaders, ctx, serverToServer) {
   const pathSuffix = url.pathname.replace('/faro-proxy', '');
   const targetUrl = `https://${collectorHost}/collect/${ingestToken}${pathSuffix}${url.search}`;
 
-  const forwardedHeaders = new Headers(request.headers);
+  // Forward only what the collector needs. Copying every inbound header sent
+  // credentials meant for this proxy (X-Server-Token, Cookie, Authorization,
+  // Access JWTs) on to a third party.
+  const forwardedHeaders = new Headers();
+  for (const name of UPSTREAM_HEADER_ALLOWLIST) {
+    const value = request.headers.get(name);
+    if (value !== null) forwardedHeaders.set(name, value);
+  }
   forwardedHeaders.set(
     'X-Forwarded-For',
     request.headers.get('CF-Connecting-IP') || request.headers.get('X-Forwarded-For') || ''
